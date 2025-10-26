@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PlanPull - Fun Event & Poll Planner</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom font and base styles */
+        body { font-family: 'Inter', sans-serif; }
+        
+        /* Fun Gradient Background */
+        .app-background {
+            background: linear-gradient(135deg, #f0f9ff 0%, #e8f5ff 100%);
+        }
+        
+        /* Attractive Card Styling */
+        .fun-card {
+            transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
+        }
+        .fun-card:hover {
+            box-shadow: 0 10px 20px rgba(119, 44, 232, 0.15), 0 6px 6px rgba(0, 0, 0, 0.1);
+            transform: translateY(-3px);
+        }
+
+        /* Fun Header Gradient */
+        .header-bg {
+            background: linear-gradient(90deg, #772ce8 0%, #9968ff 100%);
+        }
+
+        /* Tab Styles */
+        .tab-button {
+            transition: all 0.3s ease;
+        }
+        .tab-button.active {
+            color: #ffffff;
+            background: #772ce8;
+            box-shadow: 0 4px 10px rgba(119, 44, 232, 0.4);
+        }
+
+        /* Emojis */
+        .emoji-icon {
+            font-size: 24px;
+            line-height: 1;
+        }
+
+        /* Custom scrollbar for mood suggestion result */
+        .suggestion-result {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body class="min-h-screen app-background p-4 sm:p-8">
+
+    <div id="app" class="max-w-4xl mx-auto">
+        <!-- Main application content will be rendered here by JavaScript -->
+    </div>
+
+    <script>
+        // --- API Configuration (using the deployed URL) ---
+        const API_BASE_URL = "https://planpull-backend.onrender.com";
+        const API_KEY = ""; // Canvas will provide this at runtime
+        const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${API_KEY}`;
+        
+        // --- Global State ---
+        let state = {
+            message: "Loading...",
+            uiMessage: { text: "", type: "" },
+            activeTab: 'group', // 'group', 'poll', 'vote', 'suggest'
+            
+            // Group & Poll State
+            groupName: "",
+            creatorId: "",
+            pollData: { group_id: "", question: "", options: ["", ""] },
+            voteData: { poll_id: "", user_id: "", option_index: 0 },
+
+            // Suggestion State
+            suggestion: {
+                mood: 'chill',
+                location: '', // User's location/city input
+                result: null, // Stores { text: "", sources: [] }
+                isLoading: false,
+            }
+        };
+
+        // --- Utility Functions ---
+        
+        const getEmoji = (iconName) => {
+            const map = {
+                'Handshake': '🤝', 
+                'Group': '👨‍👩‍👧‍👦', 
+                'Users': '👤', 
+                'BarChart3': '📊', 
+                'Send': '📝', 
+                'Check': '✅',
+                'Error': '❌',
+                'Settings': '⚙️',
+                'Map': '🗺️',
+                'Chill': '😌',
+                'Energetic': '🥳',
+                'Romantic': '💖',
+                'Productive': '🧠',
+                'Mystery': '🔎',
+            };
+            return map[iconName] || '✨';
+        };
+
+        const showMessage = (text, type = 'success') => {
+            state.uiMessage = { text, type };
+            renderUIMessage();
+            setTimeout(() => {
+                state.uiMessage = { text: "", type: "" };
+                renderUIMessage();
+            }, 6000); // 6 seconds for better readability
+        };
+
+        const setActiveTab = (tab) => {
+            state.activeTab = tab;
+            renderApp();
+        };
+
+        // --- Gemini Suggestion Logic ---
+        const MOOD_DESCRIPTIONS = {
+            'chill': 'a quiet, cozy café, bookstore, or a relaxing park',
+            'energetic': 'a lively sports bar, a high-energy arcade, or a venue with live music/DJ',
+            'romantic': 'a dimly lit fine-dining restaurant, a rooftop bar, or a scenic lookout spot',
+            'productive': 'a co-working space, a library, or a café known for its good Wi-Fi and quiet atmosphere',
+            'mystery': 'an escape room, a secret speakeasy, or a location with a unique, hidden theme'
+        };
+
+        const fetchSuggestion = async () => {
+            if (!state.suggestion.location.trim()) {
+                showMessage("Please enter a city or specific location for better results.", 'error');
+                return;
+            }
+
+            state.suggestion.isLoading = true;
+            state.suggestion.result = null;
+            renderSuggestionContent(); // Show loading state
+
+            const mood = state.suggestion.mood;
+            const location = state.suggestion.location;
+            const placeType = MOOD_DESCRIPTIONS[mood];
+
+            const userQuery = `I am looking for a popular and highly-rated ${placeType} in the city of ${location}. Suggest one specific place (café, park, etc.) and write a brief, fun, one-paragraph summary of why it's a great spot for a ${mood} mood. Provide its name and general category (like 'Café' or 'Park').`;
+            
+            const systemPrompt = "You are a friendly, local event concierge. Your response must be fun, concise, and focused on one specific, highly-rated location, mentioning its name, category, and why it fits the mood. Do not use markdown headers or lists.";
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                tools: [{ "google_search": {} }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+            };
+
+            const maxRetries = 3;
+            let lastError = null;
+
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(GEMINI_API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        throw new Error(`API call failed with status: ${response.status}`);
+                    }
+                    
+                    const result = await response.json();
+                    const candidate = result.candidates?.[0];
+
+                    if (candidate && candidate.content?.parts?.[0]?.text) {
+                        const text = candidate.content.parts[0].text;
+                        let sources = [];
+                        const groundingMetadata = candidate.groundingMetadata;
+                        if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                            sources = groundingMetadata.groundingAttributions
+                                .map(attribution => ({ uri: attribution.web?.uri, title: attribution.web?.title }))
+                                .filter(source => source.uri && source.title);
+                        }
+                        
+                        state.suggestion.result = { text, sources };
+                        state.suggestion.isLoading = false;
+                        renderSuggestionContent();
+                        return;
+
+                    } else {
+                        throw new Error("Gemini response structure invalid or content missing.");
+                    }
+                } catch (error) {
+                    lastError = error;
+                    console.error(`Attempt ${i + 1} failed:`, error);
+                    if (i < maxRetries - 1) {
+                        await new Promise(resolve => setTimeout(resolve, Math.pow(2, i) * 1000)); // Exponential backoff
+                    }
+                }
+            }
+
+            state.suggestion.isLoading = false;
+            state.suggestion.result = { text: `Sorry, I couldn't find a great place suggestion right now. Please try a different location or mood! (Error: ${lastError ? lastError.message : 'Unknown API failure'})`, sources: [] };
+            renderSuggestionContent();
+        };
+
+
+        // --- Backend API Functions ---
+
+        const testBackendConnection = () => {
+            fetch(`${API_BASE_URL}/`) 
+                .then(res => res.json())
+                .then(data => {
+                    state.message = data.message;
+                    renderHeader();
+                })
+                .catch(() => {
+                    state.message = "Could not connect to deployed backend 😔. Check Render status.";
+                    renderHeader();
+                });
+        };
+
+        const handleCreateGroup = async () => {
+            if (!state.groupName || !state.creatorId) {
+                showMessage("Group Name and Creator ID are required.", 'error');
+                return;
+            }
+            try {
+                const response = await fetch(`${API_BASE_URL}/groups`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ name: state.groupName, creator: state.creatorId }),
+                });
+                const data = await response.json();
+                
+                if (response.ok) {
+                    showMessage(`Group created successfully! ID: ${data.group_id}. Share this ID!`, 'success');
+                    state.groupName = "";
+                    state.creatorId = "";
+                    renderGroupContent();
+                } else {
+                    showMessage(`Group creation failed: ${data.message}`, 'error');
+                }
+            } catch (err) {
+                console.error("Error creating group:", err);
+                showMessage("Network error creating group 😔. Check server status.", 'error');
+            }
+        };
+
+        const handleCreatePoll = async () => {
+            const filteredOptions = state.pollData.options.filter(opt => opt.trim() !== "");
+            if (!state.pollData.group_id || !state.pollData.question || filteredOptions.length < 2) {
+                showMessage("Group ID, Question, and at least two options are required.", 'error');
+                return;
+            }
+            
+            try {
+                const response = await fetch(`${API_BASE_URL}/polls`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        group_id: Number(state.pollData.group_id),
+                        question: state.pollData.question,
+                        options: filteredOptions,
+                    }),
+                });
+                const data = await response.json();
+
+                if (response.ok) {
+                    showMessage(`Poll created successfully! Poll ID: ${data.poll_id}.`, 'success');
+                    state.pollData = { group_id: "", question: "", options: ["", ""] };
+                    renderPollContent();
+                } else {
+                    showMessage(`Poll creation failed: ${data.message}`, 'error');
+                }
+            } catch (err) {
+                console.error("Error creating poll:", err);
+                showMessage("Network error creating poll 😔. Check server status.", 'error');
+            }
+        };
+
+        const handleVote = async () => {
+            if (!state.voteData.poll_id || !state.voteData.user_id || state.voteData.option_index === null) {
+                showMessage("Poll ID, User ID, and Option Index are required.", 'error');
+                return;
+            }
+            try {
+                const response = await fetch(`${API_BASE_URL}/polls/${state.voteData.poll_id}/vote`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        user_id: state.voteData.user_id, 
+                        option_index: Number(state.voteData.option_index),
+                    }),
+                });
+                const data = await response.json();
+
+                if (response.ok) {
+                    showMessage("Vote cast successfully! 🎉", 'success');
+                    state.voteData = { poll_id: "", user_id: "", option_index: 0 };
+                    renderVoteContent();
+                } else {
+                    showMessage(`Voting failed: ${data.message}`, 'error');
+                }
+            } catch (err) {
+                console.error("Error voting:", err);
+                showMessage("Network error voting 😔. Check server status.", 'error');
+            }
+        };
+
+
+        // --- Rendering Functions ---
+
+        const InputField = (placeholder, value, type, icon, updateState, min) => {
+            const emoji = getEmoji(icon);
+            const inputId = `input-${icon}-${Math.random().toString(36).substring(7)}`; // Unique ID for oninput
+            return `
+                <div class="relative w-full">
+                    <span class="absolute left-3 top-1/2 transform -translate-y-1/2 emoji-icon text-purple-500">${emoji}</span>
+                    <input
+                        id="${inputId}"
+                        class="w-full p-4 rounded-xl border-2 border-purple-300 bg-purple-50 focus:ring-4 focus:ring-purple-400 focus:border-purple-500 transition duration-200 shadow-inner pl-12 font-medium text-gray-700"
+                        placeholder="${placeholder}"
+                        value="${value}"
+                        type="${type}"
+                        ${min !== undefined ? `min="${min}"` : ''}
+                        oninput="${updateState}"
+                    />
+                </div>
+            `;
+        };
+        
+        const renderUIMessage = () => {
+            const container = document.getElementById('message-box');
+            if (!container) return;
+
+            const { text, type } = state.uiMessage;
+            container.innerHTML = ''; 
+            
+            if (text) {
+                const emoji = type === 'success' ? '🥳' : '🚨';
+                const bgColor = type === 'success' ? 'bg-green-100 text-green-800 border-l-4 border-green-500' : 'bg-red-100 text-red-800 border-l-4 border-red-500';
+                
+                container.innerHTML = `
+                    <div class="p-4 mb-8 rounded-xl font-semibold transition-all duration-300 ease-in-out shadow-lg ${bgColor}">
+                        <div class="flex items-center">
+                            <span class="text-xl mr-3">${emoji}</span>
+                            ${text}
+                        </div>
+                    </div>
+                `;
+            }
+        };
+
+        const renderHeader = () => {
+            const headerContainer = document.getElementById('header-status');
+            if (headerContainer) {
+                headerContainer.innerHTML = state.message;
+            }
+        };
+
+        // --- Tab Contents Rendering ---
+
+        const renderGroupContent = () => {
+            return `
+                <p class="text-lg text-gray-600 mb-6">Start your planning by creating a new group ID. Share this ID with friends!</p>
+                <div class="space-y-4">
+                    ${InputField("Group Name (e.g., Weekend Hike Crew)", state.groupName, "text", "Group", "state.groupName = this.value")}
+                    ${InputField("Creator ID (Your unique nickname, e.g., 'planner_pro')", state.creatorId, "text", "Users", "state.creatorId = this.value")}
+                </div>
+                <button 
+                    class="w-full mt-6 bg-purple-600 hover:bg-purple-700 text-white font-extrabold py-4 rounded-xl transition duration-200 shadow-xl shadow-purple-300/50 hover:shadow-2xl transform hover:scale-[1.01] text-lg"
+                    onclick="handleCreateGroup()">
+                    Create Awesome Group ${getEmoji('Group')}
+                </button>
+            `;
+        };
+
+        const renderPollOptions = () => {
+            let optionsHTML = '<p class="text-md font-medium text-gray-700 pt-2 mb-2">Options (Min 2, Max 5):</p><div class="space-y-2">';
+            
+            state.pollData.options.forEach((option, index) => {
+                optionsHTML += `
+                    <input
+                        class="w-full p-3 rounded-xl border-2 border-pink-300 bg-pink-50 focus:ring-2 focus:ring-pink-400 focus:border-pink-500 transition duration-150 shadow-inner pl-4 font-medium"
+                        placeholder="Option ${index + 1}"
+                        value="${option}"
+                        oninput="handleOptionChange(${index}, this.value)"
+                    />
+                `;
+            });
+            
+            optionsHTML += '</div>';
+            return optionsHTML;
+        };
+
+        const handleOptionChange = (index, value) => {
+            const newOptions = [...state.pollData.options];
+            newOptions[index] = value;
+            if (index === newOptions.length - 1 && value.trim() !== "" && newOptions.length < 5) {
+                newOptions.push("");
+            }
+            // Remove trailing empty options if not the last one and there are more than 2 options
+            while (newOptions.length > 2 && newOptions[newOptions.length - 1].trim() === "" && newOptions[newOptions.length - 2].trim() === "") {
+                newOptions.pop();
+            }
+
+            state.pollData = { ...state.pollData, options: newOptions };
+            
+            // This is complex, so we force a full re-render of the poll tab to update options visually
+            document.getElementById('content-container').innerHTML = renderPollContent();
+        };
+
+        const renderPollContent = () => {
+            return `
+                <p class="text-lg text-gray-600 mb-6">Need a decision? Create a poll for your group!</p>
+                <div class="space-y-4">
+                    ${InputField("Group ID (Must exist from Group Creation)", state.pollData.group_id, "number", "Group", "state.pollData.group_id = this.value", 0)}
+                    ${InputField("Poll Question (e.g., Pizza or Tacos?)", state.pollData.question, "text", "Send", "state.pollData.question = this.value")}
+                </div>
+                <div class="mt-4">
+                    ${renderPollOptions()}
+                </div>
+                <button 
+                    class="w-full mt-6 bg-pink-600 hover:bg-pink-700 text-white font-extrabold py-4 rounded-xl transition duration-200 shadow-xl shadow-pink-300/50 hover:shadow-2xl transform hover:scale-[1.01] text-lg"
+                    onclick="handleCreatePoll()">
+                    Publish Poll ${getEmoji('BarChart3')}
+                </button>
+            `;
+        };
+
+        const renderVoteContent = () => {
+            return `
+                <p class="text-lg text-gray-600 mb-6">Cast your vote on a published poll!</p>
+                <div class="space-y-4">
+                    ${InputField("Poll ID", state.voteData.poll_id, "number", "BarChart3", "state.voteData.poll_id = this.value", 0)}
+                    ${InputField("Your User ID", state.voteData.user_id, "text", "Users", "state.voteData.user_id = this.value")}
+                    ${InputField("Option Index (0, 1, 2, ...)", state.voteData.option_index, "number", "Send", "state.voteData.option_index = this.value", 0)}
+                </div>
+                <button 
+                    class="w-full mt-6 bg-green-600 hover:bg-green-700 text-white font-extrabold py-4 rounded-xl transition duration-200 shadow-xl shadow-green-300/50 hover:shadow-2xl transform hover:scale-[1.01] text-lg"
+                    onclick="handleVote()">
+                    Submit Vote ${getEmoji('Check')}
+                </button>
+            `;
+        };
+
+        const renderSuggestionContent = () => {
+            const { mood, location, isLoading, result } = state.suggestion;
+
+            const moodOptions = [
+                { id: 'chill', emoji: '😌', label: 'Chill & Relaxing' },
+                { id: 'energetic', emoji: '🥳', label: 'Lively & Energetic' },
+                { id: 'romantic', emoji: '💖', label: 'Date Night / Romantic' },
+                { id: 'productive', emoji: '🧠', label: 'Focus & Productive' },
+                { id: 'mystery', emoji: '🔎', label: 'Unique & Mysterious' },
+            ];
+
+            const moodButtons = moodOptions.map(opt => `
+                <button
+                    class="p-3 text-sm font-semibold rounded-full transition duration-150 border-2 ${mood === opt.id ? 'bg-indigo-600 text-white border-indigo-600 shadow-md' : 'bg-white text-gray-700 border-indigo-200 hover:bg-indigo-50'}"
+                    onclick="state.suggestion.mood = '${opt.id}'; renderSuggestionContent();"
+                >
+                    ${opt.emoji} ${opt.label}
+                </button>
+            `).join('');
+
+            let resultHtml = '';
+            if (isLoading) {
+                resultHtml = `
+                    <div class="flex items-center justify-center p-8 bg-indigo-50 rounded-xl shadow-inner">
+                        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600 mr-4"></div>
+                        <p class="text-indigo-600 font-semibold">Generating your perfect plan...</p>
+                    </div>
+                `;
+            } else if (result) {
+                const icon = result.sources.length > 0 ? '✨' : '⚠️';
+                resultHtml = `
+                    <div class="bg-indigo-50 p-6 rounded-xl shadow-xl border border-indigo-200 suggestion-result">
+                        <h4 class="text-xl font-bold text-indigo-700 mb-3 flex items-center">${icon} Suggestion Found!</h4>
+                        <p class="text-gray-700 whitespace-pre-wrap">${result.text}</p>
+                        ${result.sources.length > 0 ? `
+                            <p class="mt-4 text-sm text-gray-500 font-semibold border-t pt-3 border-indigo-100">
+                                <span class="text-indigo-500">Source:</span> 
+                                ${result.sources.slice(0, 1).map(s => `<a href="${s.uri}" target="_blank" class="text-indigo-600 hover:text-indigo-800 underline transition duration-150 block">${s.title}</a>`).join('')}
+                            </p>
+                        ` : ''}
+                    </div>
+                `;
+            } else {
+                resultHtml = `
+                    <div class="p-6 bg-gray-100 rounded-xl shadow-inner text-center text-gray-500">
+                        Select a **Mood** and enter a **City** to find the perfect spot!
+                    </div>
+                `;
+            }
+
+            return `
+                <p class="text-lg text-gray-600 mb-6">Find the perfect place to match your mood, powered by Google Search.</p>
+                
+                <div class="mb-6">
+                    <h4 class="font-bold text-gray-700 mb-2">1. Select Your Mood:</h4>
+                    <div class="flex flex-wrap gap-2">
+                        ${moodButtons}
+                    </div>
+                </div>
+
+                <div class="space-y-4">
+                    <h4 class="font-bold text-gray-700 mb-2">2. Enter Location:</h4>
+                    ${InputField("City / Location (e.g., New York, NY)", location, "text", "Map", "state.suggestion.location = this.value")}
+                </div>
+
+                <button 
+                    class="w-full mt-6 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-4 rounded-xl transition duration-200 shadow-xl shadow-indigo-300/50 hover:shadow-2xl transform hover:scale-[1.01] text-lg disabled:opacity-50"
+                    onclick="fetchSuggestion()"
+                    ${isLoading ? 'disabled' : ''}
+                >
+                    ${isLoading ? 'Searching...' : `Get Place Suggestion! ${getEmoji(mood)}`}
+                </button>
+
+                <div class="mt-8">
+                    ${resultHtml}
+                </div>
+            `;
+        };
+
+
+        // Main render function to build the entire DOM
+        const renderApp = () => {
+            const app = document.getElementById('app');
+            
+            const tabs = [
+                { id: 'group', label: 'Create Group 👨‍👩‍👧‍👦', icon: 'Group', content: renderGroupContent },
+                { id: 'poll', label: 'Create Poll 🗳️', icon: 'BarChart3', content: renderPollContent },
+                { id: 'vote', label: 'Cast Vote ✅', icon: 'Check', content: renderVoteContent },
+                { id: 'suggest', label: 'Suggest a Place! 🗺️', icon: 'Map', content: renderSuggestionContent },
+            ];
+
+            let activeContent = tabs.find(t => t.id === state.activeTab).content();
+
+            app.innerHTML = `
+                <div class="relative">
+                    <header class="text-center mb-10 p-6 rounded-3xl shadow-2xl header-bg">
+                        <div class="flex justify-center items-center mb-2">
+                            <span class="emoji-icon text-5xl mr-4 text-yellow-300">🎉</span>
+                            <h1 class="text-5xl font-extrabold text-white">PlanPull</h1>
+                            <span class="emoji-icon text-5xl ml-4 text-yellow-300">🎉</span>
+                        </div>
+                        <p class="text-xl text-indigo-100 font-medium mt-2">Your Super Fun Event & Poll Planner!</p>
+                        <div class="mt-4 p-2 inline-block rounded-full bg-white/20 text-sm font-mono text-white border border-white/50 shadow-inner">
+                            Backend Status: <span id="header-status" class="font-bold">${state.message}</span>
+                        </div>
+                    </header>
+
+                    <!-- Message Box Container -->
+                    <div id="message-box"></div>
+
+                    <!-- Tab Navigation -->
+                    <div class="mb-8 p-1 bg-white rounded-xl shadow-xl flex flex-wrap gap-1">
+                        ${tabs.map(tab => `
+                            <button 
+                                class="tab-button flex-1 py-3 px-2 text-center text-gray-700 font-bold rounded-lg ${state.activeTab === tab.id ? 'active' : 'hover:bg-gray-100'}"
+                                onclick="setActiveTab('${tab.id}')"
+                            >
+                                ${tab.label}
+                            </button>
+                        `).join('')}
+                    </div>
+
+                    <!-- Content Container -->
+                    <div id="content-container" class="bg-white p-6 sm:p-8 rounded-2xl fun-card border border-gray-100">
+                        ${activeContent}
+                    </div>
+
+                    <footer class="mt-10 text-center text-gray-500 text-sm">
+                        <p>Planning made fun! Built with Vanilla JS, Tailwind CSS, and the Gemini API.</p>
+                    </footer>
+                </div>
+            `;
+            
+            // Re-render dynamic components after innerHTML update
+            renderHeader();
+            renderUIMessage();
+        };
+
+        // --- Initialization ---
+        window.onload = () => {
+            renderApp();
+            testBackendConnection();
+        };
+
+    </script>
+</body>
+</html>
